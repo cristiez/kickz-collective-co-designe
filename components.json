@@ -1,0 +1,188 @@
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { supabase } from "@/integrations/supabase/client";
+import { useAuth } from "@/lib/auth-context";
+import { Package, Tags, Box, ShoppingBag, Users, BarChart3, DollarSign } from "lucide-react";
+
+export const Route = createFileRoute("/admin")({
+  head: () => ({ meta: [{ title: "Admin — Elite Shoe Store" }] }),
+  component: Admin,
+});
+
+function Admin() {
+  const { user, isAdmin, loading } = useAuth();
+  const navigate = useNavigate();
+  const [tab, setTab] = useState<"overview"|"products"|"orders"|"users"|"brands"|"categories">("overview");
+
+  useEffect(() => {
+    if (!loading && !user) navigate({ to: "/login" });
+  }, [user, loading, navigate]);
+
+  const stats = useQuery({
+    queryKey: ["admin-stats"],
+    queryFn: async () => {
+      const [p, b, c, o] = await Promise.all([
+        supabase.from("products").select("id", { count: "exact", head: true }),
+        supabase.from("brands").select("id", { count: "exact", head: true }),
+        supabase.from("categories").select("id", { count: "exact", head: true }),
+        supabase.from("orders").select("total"),
+      ]);
+      const revenue = (o.data ?? []).reduce((s, x: any) => s + Number(x.total), 0);
+      return { products: p.count ?? 0, brands: b.count ?? 0, cats: c.count ?? 0, orders: (o.data ?? []).length, revenue };
+    },
+    enabled: isAdmin,
+  });
+
+  const productsQ = useQuery({
+    queryKey: ["admin-products"],
+    queryFn: async () => (await supabase.from("products").select("id,name,price,stock,is_featured,brands(name)").order("created_at", { ascending: false }).limit(50)).data,
+    enabled: isAdmin && tab === "products",
+  });
+  const ordersQ = useQuery({
+    queryKey: ["admin-orders"],
+    queryFn: async () => (await supabase.from("orders").select("id,status,total,created_at,user_id").order("created_at", { ascending: false }).limit(50)).data,
+    enabled: isAdmin && tab === "orders",
+  });
+  const brandsQ = useQuery({
+    queryKey: ["admin-brands"],
+    queryFn: async () => (await supabase.from("brands").select("*")).data,
+    enabled: isAdmin && tab === "brands",
+  });
+  const catsQ = useQuery({
+    queryKey: ["admin-cats"],
+    queryFn: async () => (await supabase.from("categories").select("*")).data,
+    enabled: isAdmin && tab === "categories",
+  });
+
+  if (loading) return <div className="container-x mx-auto max-w-7xl py-32 text-center text-muted-foreground">Loading...</div>;
+  if (!user) return null;
+  if (!isAdmin) return (
+    <div className="container-x mx-auto max-w-2xl py-32 text-center">
+      <h1 className="text-3xl font-display font-bold">Admin access required</h1>
+      <p className="mt-2 text-muted-foreground">Your account doesn't have admin privileges.</p>
+      <p className="mt-4 text-xs text-muted-foreground">Tip: an admin can grant access by inserting a row in <code className="px-2 py-1 rounded bg-surface">user_roles</code> with role='admin' for your user.</p>
+    </div>
+  );
+
+  const TABS = [
+    { id: "overview", label: "Overview", Icon: BarChart3 },
+    { id: "products", label: "Products", Icon: Box },
+    { id: "orders", label: "Orders", Icon: ShoppingBag },
+    { id: "users", label: "Users", Icon: Users },
+    { id: "brands", label: "Brands", Icon: Tags },
+    { id: "categories", label: "Categories", Icon: Package },
+  ] as const;
+
+  return (
+    <div className="container-x mx-auto max-w-7xl py-12">
+      <h1 className="text-4xl font-display font-bold">Admin dashboard</h1>
+      <div className="mt-6 grid lg:grid-cols-[220px_1fr] gap-6">
+        <aside className="space-y-1">
+          {TABS.map(({ id, label, Icon }) => (
+            <button key={id} onClick={() => setTab(id)} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium ${tab===id ? "bg-brand text-brand-foreground" : "hover:bg-accent"}`}>
+              <Icon className="h-4 w-4" /> {label}
+            </button>
+          ))}
+        </aside>
+
+        <div>
+          {tab === "overview" && stats.data && (
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <Stat label="Revenue" value={`$${stats.data.revenue.toFixed(0)}`} Icon={DollarSign} />
+                <Stat label="Orders" value={String(stats.data.orders)} Icon={ShoppingBag} />
+                <Stat label="Products" value={String(stats.data.products)} Icon={Box} />
+                <Stat label="Brands" value={String(stats.data.brands)} Icon={Tags} />
+              </div>
+              <div className="mt-6 p-6 rounded-2xl bg-surface border border-border">
+                <h3 className="font-display font-semibold">Sales report</h3>
+                <p className="text-sm text-muted-foreground mt-1">Total of {stats.data.orders} orders generating ${stats.data.revenue.toFixed(2)} in revenue.</p>
+              </div>
+            </>
+          )}
+
+          {tab === "products" && (
+            <Table headers={["Product","Brand","Price","Stock","Featured"]}>
+              {(productsQ.data ?? []).map((p: any) => (
+                <tr key={p.id} className="border-t border-border">
+                  <td className="p-3 font-medium">{p.name}</td>
+                  <td className="p-3 text-muted-foreground">{p.brands?.name}</td>
+                  <td className="p-3">${Number(p.price).toFixed(2)}</td>
+                  <td className="p-3">{p.stock}</td>
+                  <td className="p-3">{p.is_featured ? "Yes" : "No"}</td>
+                </tr>
+              ))}
+            </Table>
+          )}
+
+          {tab === "orders" && (
+            <Table headers={["Order","Status","Total","Date"]}>
+              {(ordersQ.data ?? []).map((o: any) => (
+                <tr key={o.id} className="border-t border-border">
+                  <td className="p-3 font-mono text-xs">#{o.id.slice(0,8)}</td>
+                  <td className="p-3"><span className="px-2 py-0.5 rounded-full bg-success/20 text-success text-xs">{o.status}</span></td>
+                  <td className="p-3 font-semibold">${Number(o.total).toFixed(2)}</td>
+                  <td className="p-3 text-muted-foreground">{new Date(o.created_at).toLocaleDateString()}</td>
+                </tr>
+              ))}
+            </Table>
+          )}
+
+          {tab === "brands" && (
+            <Table headers={["Name","Slug","Description"]}>
+              {(brandsQ.data ?? []).map((b: any) => (
+                <tr key={b.id} className="border-t border-border">
+                  <td className="p-3 font-medium">{b.name}</td>
+                  <td className="p-3 text-muted-foreground">{b.slug}</td>
+                  <td className="p-3 text-muted-foreground line-clamp-1">{b.description}</td>
+                </tr>
+              ))}
+            </Table>
+          )}
+
+          {tab === "categories" && (
+            <Table headers={["Name","Slug","Description"]}>
+              {(catsQ.data ?? []).map((c: any) => (
+                <tr key={c.id} className="border-t border-border">
+                  <td className="p-3 font-medium">{c.name}</td>
+                  <td className="p-3 text-muted-foreground">{c.slug}</td>
+                  <td className="p-3 text-muted-foreground">{c.description}</td>
+                </tr>
+              ))}
+            </Table>
+          )}
+
+          {tab === "users" && (
+            <div className="p-6 rounded-2xl bg-surface border border-border text-sm text-muted-foreground">
+              User management exposes only profiles you have permission to view via RLS. As an admin you can read all profile rows here.
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Stat({ label, value, Icon }: { label: string; value: string; Icon: any }) {
+  return (
+    <div className="p-5 rounded-2xl bg-surface border border-border">
+      <Icon className="h-5 w-5 text-brand" />
+      <div className="mt-3 text-2xl font-display font-bold">{value}</div>
+      <div className="text-xs text-muted-foreground">{label}</div>
+    </div>
+  );
+}
+
+function Table({ headers, children }: { headers: string[]; children: React.ReactNode }) {
+  return (
+    <div className="rounded-2xl bg-surface border border-border overflow-hidden">
+      <table className="w-full text-sm">
+        <thead className="bg-accent/50">
+          <tr>{headers.map((h) => <th key={h} className="p-3 text-left text-xs font-semibold uppercase tracking-wider">{h}</th>)}</tr>
+        </thead>
+        <tbody>{children}</tbody>
+      </table>
+    </div>
+  );
+}

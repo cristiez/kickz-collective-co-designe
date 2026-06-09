@@ -1,0 +1,199 @@
+import { createFileRoute, Link, notFound } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { supabase } from "@/integrations/supabase/client";
+import { useCart } from "@/lib/cart-context";
+import { useAuth } from "@/lib/auth-context";
+import type { Product } from "@/lib/types";
+import { ProductCard } from "@/components/ProductCard";
+import { Star, Heart, ShoppingBag, Truck, Shield, RefreshCw } from "lucide-react";
+import { toast } from "sonner";
+
+export const Route = createFileRoute("/products/$slug")({
+  component: Detail,
+});
+
+type Review = { id: string; rating: number; title: string | null; comment: string | null; created_at: string; user_id: string };
+
+function Detail() {
+  const { slug } = Route.useParams();
+  const { add } = useCart();
+  const { user } = useAuth();
+  const [imageIdx, setImageIdx] = useState(0);
+  const [size, setSize] = useState<number | null>(null);
+  const [color, setColor] = useState<string | null>(null);
+  const [qty, setQty] = useState(1);
+  const [zoom, setZoom] = useState({ x: 50, y: 50, active: false });
+
+  const productQ = useQuery({
+    queryKey: ["product", slug],
+    queryFn: async () => {
+      const { data, error } = await supabase.from("products").select("*, brands(name,slug), categories(name,slug)").eq("slug", slug).maybeSingle();
+      if (error) throw error;
+      if (!data) throw notFound();
+      return data as Product;
+    },
+  });
+
+  const reviewsQ = useQuery({
+    queryKey: ["reviews", productQ.data?.id],
+    queryFn: async () => {
+      const { data } = await supabase.from("reviews").select("*").eq("product_id", productQ.data!.id).order("created_at", { ascending: false });
+      return (data ?? []) as Review[];
+    },
+    enabled: !!productQ.data?.id,
+  });
+
+  const relatedQ = useQuery({
+    queryKey: ["related", productQ.data?.brand_id, productQ.data?.id],
+    queryFn: async () => {
+      const { data } = await supabase.from("products").select("*, brands(name,slug)").eq("brand_id", productQ.data!.brand_id!).neq("id", productQ.data!.id).limit(4);
+      return (data ?? []) as Product[];
+    },
+    enabled: !!productQ.data?.brand_id,
+  });
+
+  if (productQ.isLoading) return <div className="container-x mx-auto max-w-7xl py-32 text-center text-muted-foreground">Loading...</div>;
+  if (!productQ.data) return <div className="container-x mx-auto max-w-7xl py-32 text-center">Product not found.</div>;
+  const p = productQ.data;
+
+  const handleAdd = () => {
+    if (!size) return toast.error("Please select a size");
+    if (!color) return toast.error("Please select a color");
+    add({ productId: p.id, name: p.name, image: p.images[0], price: p.price, size, color, quantity: qty, slug: p.slug });
+    toast.success(`${p.name} added to cart`);
+  };
+
+  const addWishlist = async () => {
+    if (!user) return toast.error("Sign in to save favorites");
+    await supabase.from("wishlist").upsert({ user_id: user.id, product_id: p.id });
+    toast.success("Saved to wishlist");
+  };
+
+  return (
+    <div className="container-x mx-auto max-w-7xl py-12">
+      <nav className="text-sm text-muted-foreground mb-6">
+        <Link to="/" className="hover:text-foreground">Home</Link> · <Link to="/shop" className="hover:text-foreground">Shop</Link> · <span className="text-foreground">{p.name}</span>
+      </nav>
+
+      <div className="grid lg:grid-cols-2 gap-12">
+        <div>
+          <div
+            className="relative aspect-square rounded-2xl overflow-hidden bg-surface border border-border cursor-zoom-in"
+            onMouseMove={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              setZoom({ x: ((e.clientX - r.left) / r.width) * 100, y: ((e.clientY - r.top) / r.height) * 100, active: true });
+            }}
+            onMouseLeave={() => setZoom((z) => ({ ...z, active: false }))}
+          >
+            <img
+              src={p.images[imageIdx]}
+              alt={p.name}
+              className="h-full w-full object-cover transition-transform duration-200"
+              style={zoom.active ? { transform: "scale(1.8)", transformOrigin: `${zoom.x}% ${zoom.y}%` } : undefined}
+            />
+          </div>
+          <div className="mt-3 grid grid-cols-4 gap-2">
+            {p.images.map((img, i) => (
+              <button key={i} onClick={() => setImageIdx(i)} className={`aspect-square rounded-lg overflow-hidden border-2 ${imageIdx === i ? "border-brand" : "border-border"}`}>
+                <img src={img} alt="" className="h-full w-full object-cover" />
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <div className="text-xs uppercase tracking-widest text-muted-foreground">{p.brands?.name}</div>
+          <h1 className="mt-2 text-3xl md:text-4xl font-display font-bold">{p.name}</h1>
+          <div className="mt-3 flex items-center gap-3">
+            <div className="flex gap-0.5 text-brand">
+              {Array.from({length:5}).map((_,i)=><Star key={i} className={`h-4 w-4 ${i < Math.round(p.rating) ? "fill-current" : ""}`} />)}
+            </div>
+            <span className="text-sm text-muted-foreground">{p.rating} · {p.review_count} reviews</span>
+          </div>
+          <div className="mt-6 flex items-baseline gap-3">
+            <span className="text-3xl font-bold">${p.price.toFixed(2)}</span>
+            {p.compare_at_price && p.compare_at_price > p.price && (
+              <span className="text-lg text-muted-foreground line-through">${p.compare_at_price.toFixed(2)}</span>
+            )}
+          </div>
+          <p className="mt-6 text-muted-foreground leading-relaxed">{p.description}</p>
+
+          <div className="mt-8">
+            <div className="text-sm font-semibold mb-2">Select size</div>
+            <div className="grid grid-cols-5 gap-2">
+              {p.sizes.map((s) => (
+                <button key={s} onClick={() => setSize(s)} className={`h-12 rounded-md text-sm font-medium border-2 ${size === s ? "border-brand bg-brand text-brand-foreground" : "border-border hover:border-foreground"}`}>{s}</button>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-6">
+            <div className="text-sm font-semibold mb-2">Select color</div>
+            <div className="flex flex-wrap gap-2">
+              {p.colors.map((c) => (
+                <button key={c} onClick={() => setColor(c)} className={`px-4 h-10 rounded-full text-sm font-medium border-2 ${color === c ? "border-brand bg-brand text-brand-foreground" : "border-border hover:border-foreground"}`}>{c}</button>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-8 flex items-center gap-3">
+            <div className="flex items-center border border-border rounded-md h-12">
+              <button onClick={() => setQty((q) => Math.max(1, q - 1))} className="w-10 h-full">−</button>
+              <div className="w-10 text-center font-semibold">{qty}</div>
+              <button onClick={() => setQty((q) => q + 1)} className="w-10 h-full">+</button>
+            </div>
+            <button onClick={handleAdd} className="flex-1 h-12 rounded-md bg-brand text-brand-foreground font-semibold inline-flex items-center justify-center gap-2 hover:bg-brand/90">
+              <ShoppingBag className="h-4 w-4" /> Add to cart
+            </button>
+            <button onClick={addWishlist} className="h-12 w-12 rounded-md border border-border grid place-items-center hover:border-brand hover:text-brand">
+              <Heart className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="mt-8 grid grid-cols-3 gap-3 text-xs">
+            {[
+              { Icon: Truck, t: "Free shipping" },
+              { Icon: Shield, t: "Authentic" },
+              { Icon: RefreshCw, t: "30-day returns" },
+            ].map(({ Icon, t }) => (
+              <div key={t} className="p-3 rounded-md bg-surface border border-border flex items-center gap-2">
+                <Icon className="h-4 w-4 text-brand" /> {t}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Reviews */}
+      <section className="mt-20">
+        <h2 className="text-2xl font-display font-bold mb-6">Customer reviews</h2>
+        {reviewsQ.data && reviewsQ.data.length > 0 ? (
+          <div className="grid md:grid-cols-2 gap-4">
+            {reviewsQ.data.map((r) => (
+              <div key={r.id} className="p-5 rounded-2xl bg-surface border border-border">
+                <div className="flex gap-0.5 text-brand mb-2">
+                  {Array.from({length:5}).map((_,i)=><Star key={i} className={`h-4 w-4 ${i < r.rating ? "fill-current" : ""}`} />)}
+                </div>
+                {r.title && <div className="font-semibold">{r.title}</div>}
+                {r.comment && <p className="text-sm text-muted-foreground mt-1">{r.comment}</p>}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-muted-foreground">No reviews yet. Be the first to review!</p>
+        )}
+      </section>
+
+      {/* Related */}
+      {relatedQ.data && relatedQ.data.length > 0 && (
+        <section className="mt-20">
+          <h2 className="text-2xl font-display font-bold mb-6">You might also like</h2>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            {relatedQ.data.map((p) => <ProductCard key={p.id} p={p} />)}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
